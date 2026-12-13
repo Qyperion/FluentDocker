@@ -10,6 +10,7 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 ### Added
 
 - `WithSessionLabels` applies opt-in session metadata to containers, networks, and volumes created by the fluent builder.
+- `ContainerListFilter.Network` filters containers by network name or full ID through Docker CLI, Docker Engine API, and Podman CLI.
 
 ### Fixed
 

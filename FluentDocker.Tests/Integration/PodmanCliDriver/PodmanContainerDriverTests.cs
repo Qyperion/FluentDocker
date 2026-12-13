@@ -14,6 +14,13 @@ namespace FluentDocker.Tests.Integration.PodmanCliDriver
   public partial class PodmanContainerDriverTests : PodmanDriverTestBase
   {
     [Fact]
+    public async Task ResourceDiscovery_ListsContainersByNetworkNameAndFullId()
+    {
+      await EnsureImageAsync(TestImage);
+      await ContainerNetworkFilterScenario.VerifyAsync(Kernel, DriverId, TestImage);
+    }
+
+    [Fact]
     public async Task CreateAndRemove_Succeeds()
     {
       await EnsureImageAsync(TestImage);

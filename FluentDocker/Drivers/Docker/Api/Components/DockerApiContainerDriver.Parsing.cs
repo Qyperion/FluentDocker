@@ -231,6 +231,8 @@ namespace FluentDocker.Drivers.Docker.Api.Components
         dict["id"] = [filter.Id];
       if (!string.IsNullOrEmpty(filter.Ancestor))
         dict["ancestor"] = [filter.Ancestor];
+      if (!string.IsNullOrEmpty(filter.Network))
+        dict["network"] = [filter.Network];
       if (filter.Labels?.Count > 0)
       {
         dict["label"] = [.. filter.Labels

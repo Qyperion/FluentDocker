@@ -37,6 +37,20 @@ if (args is ["network", "ls", ..])
   return 0;
 }
 
+if (args is ["ps", "--format", var format, ..])
+{
+  if (Array.IndexOf(args, "network=fixture-network-error") >= 0)
+  {
+    Console.Error.WriteLine("engine rejected the network filter");
+    return 1;
+  }
+
+  // Carry the arguments back in a container list record that both CLI parsers can read.
+  var row = new { ID = "argv", Names = JsonSerializer.Serialize(args) };
+  Console.WriteLine(format == "json" ? JsonSerializer.Serialize(new[] { row }) : JsonSerializer.Serialize(row));
+  return 0;
+}
+
 // Stand in for the CLI so tests exercise the real process boundary.
 if (args is ["run", "--cidfile", var file, ..])
   File.WriteAllText(file, "fixture-id");

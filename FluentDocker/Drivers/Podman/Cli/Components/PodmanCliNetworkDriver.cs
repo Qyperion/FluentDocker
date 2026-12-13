@@ -232,7 +232,7 @@ namespace FluentDocker.Drivers.Podman.Cli.Components
     {
       return new Network
       {
-        Id = token.GetStringOrDefault("ID") ?? token.GetStringOrDefault("Id"),
+        Id = token.GetStringOrDefault("ID") ?? token.GetStringOrDefault("Id") ?? token.GetStringOrDefault("id"),
         Name = token.GetStringOrDefault("Name") ?? token.GetStringOrDefault("name"),
         Driver = token.GetStringOrDefault("Driver") ?? token.GetStringOrDefault("driver"),
         Scope = token.GetStringOrDefault("Scope"),
