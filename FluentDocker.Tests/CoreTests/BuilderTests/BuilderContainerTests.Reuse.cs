@@ -28,6 +28,138 @@ namespace FluentDocker.Tests.CoreTests.BuilderTests
       return new Builder().WithinDriver(DriverId, Kernel);
     }
 
+    [Theory]
+    [InlineData(true, false)]
+    [InlineData(false, false)]
+    [InlineData(false, true)]
+    public async Task Reuse_LinkedContainerStartsAndRunsReadinessInTheLinkedPhase(
+        bool alreadyRunning, bool proxyDeclaredFirst)
+    {
+      var builder = ExistingContainer(alreadyRunning);
+      var order = new List<string>();
+      var runningIds = new HashSet<string>();
+
+      if (alreadyRunning)
+        runningIds.Add("existing");
+
+      MockPack.ContainerDriver
+          .Setup(d => d.CreateAsync(It.IsAny<DriverContext>(), It.IsAny<ContainerCreateConfig>(),
+              It.IsAny<CancellationToken>()))
+          .ReturnsAsync((DriverContext _, ContainerCreateConfig config, CancellationToken _) =>
+              CommandResponse<ContainerCreateResult>.Ok(new ContainerCreateResult { Id = config.Name }));
+
+      MockPack.ContainerDriver
+          .Setup(d => d.StartAsync(It.IsAny<DriverContext>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+          .Callback((DriverContext _, string id, CancellationToken _) =>
+          {
+            order.Add($"start:{id}");
+            runningIds.Add(id);
+          })
+          .ReturnsAsync(CommandResponse<Unit>.Ok(Unit.Default));
+
+      MockPack.ContainerDriver
+          .Setup(d => d.InspectAsync(It.IsAny<DriverContext>(), It.IsAny<string>(), It.IsAny<CancellationToken>()))
+          .ReturnsAsync((DriverContext _, string id, CancellationToken _) =>
+          {
+            var running = runningIds.Contains(id);
+            return CommandResponse<Container>.Ok(new Container
+            {
+              Id = id,
+              State = new ContainerState { Running = running, Status = running ? "running" : "exited" }
+            });
+          });
+
+      MockPack.ContainerDriver
+          .Setup(d => d.CopyToAsync(It.IsAny<DriverContext>(), "existing", It.IsAny<string>(), "/file",
+              It.IsAny<CancellationToken>()))
+          .Callback(() => order.Add("copy:web"))
+          .ReturnsAsync(CommandResponse<Unit>.Ok(Unit.Default));
+
+      MockPack.ContainerDriver
+          .Setup(d => d.ExecAsync(It.IsAny<DriverContext>(), "existing", It.IsAny<ExecConfig>(),
+              It.IsAny<CancellationToken>()))
+          .Callback(() => order.Add("exec:web"))
+          .ReturnsAsync(CommandResponse<ExecResult>.Ok(new ExecResult()));
+
+      var source = Path.ChangeExtension(typeof(BuilderContainerTests).Assembly.Location, ".runtimeconfig.json");
+
+      static void ConfigureProxy(IContainerBuilder container) =>
+          container.UseImage("nginx").WithName("proxy").WithLink("web");
+
+      if (proxyDeclaredFirst)
+        builder.UseContainer(ConfigureProxy);
+
+      builder
+          .UseContainer(c => c.UseImage("redis").WithName("database").WithLink("seed"))
+          .UseContainer(c => c
+              .UseImage("nginx")
+              .WithName("web")
+              .ReuseIfExists()
+              .WithLink("database")
+              .CopyToOnStart(source, "/file")
+              .Wait((_, _) =>
+              {
+                order.Add("wait:web");
+                return -1;
+              })
+              .ExecuteOnRunning("setup"));
+
+      if (!proxyDeclaredFirst)
+        builder.UseContainer(ConfigureProxy);
+
+      await using var results = await builder.BuildAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+      var web = Assert.Single(results.Containers, c => c.Name == "web");
+      Assert.Equal("existing", web.Id);
+      Assert.Equal(ServiceRunningState.Running, web.State);
+
+      string[] expected = alreadyRunning
+          ? ["start:database", "start:proxy", "copy:web", "wait:web", "exec:web"]
+          : ["start:database", "start:existing", "start:proxy", "copy:web", "wait:web", "exec:web"];
+      Assert.Equal(expected, order);
+    }
+
+    [Fact]
+    public async Task Reuse_LinkedOperationsForTheSameContainerStartItOnce()
+    {
+      var builder = ExistingContainer(false);
+      var running = false;
+      var ready = new List<ServiceRunningState>();
+
+      MockPack.ContainerDriver
+          .Setup(d => d.StartAsync(It.IsAny<DriverContext>(), "existing", It.IsAny<CancellationToken>()))
+          .Callback(() => running = true)
+          .ReturnsAsync(CommandResponse<Unit>.Ok(Unit.Default));
+
+      MockPack.ContainerDriver
+          .Setup(d => d.InspectAsync(It.IsAny<DriverContext>(), "existing", It.IsAny<CancellationToken>()))
+          .ReturnsAsync(() => CommandResponse<Container>.Ok(new Container
+          {
+            Id = "existing",
+            State = new ContainerState { Running = running, Status = running ? "running" : "exited" }
+          }));
+
+      void ConfigureWeb(IContainerBuilder container) => container
+          .UseImage("nginx")
+          .WithName("web")
+          .ReuseIfExists()
+          .KeepContainer()
+          .KeepRunning()
+          .WithLink("database")
+          .Wait((service, _) =>
+          {
+            ready.Add(service.State);
+            return -1;
+          });
+
+      await using var results = await builder.UseContainer(ConfigureWeb).UseContainer(ConfigureWeb)
+          .BuildAsync(cancellationToken: TestContext.Current.CancellationToken);
+
+      Assert.Equal(new[] { ServiceRunningState.Running, ServiceRunningState.Running }, ready);
+      MockPack.ContainerDriver.Verify(d => d.StartAsync(It.IsAny<DriverContext>(), "existing",
+          It.IsAny<CancellationToken>()), Times.Once());
+    }
+
     [Fact]
     public async Task Reuse_RepeatedBuildRunsReadinessForEachLinkedContainer()
     {

@@ -74,7 +74,10 @@ namespace FluentDocker.Model.Kernel
             if (container.IsReused)
               continue;
 
-            task = container.RemoveAfterFailedBuildAsync(cancellationToken);
+            // Lifecycle hooks may run synchronously before RemoveAsync yields.
+            task = Task.Run(
+                () => container.RemoveAsync(force: true, cancellationToken: cancellationToken),
+                cancellationToken);
           }
           else
           {

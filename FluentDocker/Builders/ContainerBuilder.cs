@@ -397,6 +397,15 @@ namespace FluentDocker.Builders
               throw new DriverException($"Inspection returned no state for container '{existing}'",
                   ErrorCodes.Container.InspectFailed);
 
+            if (_links.Count > 0)
+            {
+              if (!inspected.State.Running)
+                reuseService.DeferredStartLinks = [.. _links.Select(link => link.ContainerName)];
+
+              _pendingService = reuseService;
+              return reuseService;
+            }
+
             if (!inspected.State.Running)
               await reuseService.StartAsync(cancellationToken).ConfigureAwait(false);
 
@@ -471,6 +480,7 @@ namespace FluentDocker.Builders
 
       if (_links.Count > 0)
       {
+        service.DeferredStartLinks = [.. _links.Select(link => link.ContainerName)];
         _pendingService = service;
         return service;
       }

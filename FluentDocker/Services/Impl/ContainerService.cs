@@ -100,6 +100,8 @@ namespace FluentDocker.Services.Impl
 
     internal bool IsReused { get; init; }
 
+    internal IReadOnlyList<string> DeferredStartLinks { get; set; }
+
     public FluentDockerKernel Kernel => _kernel;
     public string DriverId => _driverId;
     public string Id => _containerId;
@@ -133,7 +135,7 @@ namespace FluentDocker.Services.Impl
             response.ErrorContext);
       }
 
-      UpdateState(ServiceRunningState.Running);
+      MarkRunning();
       await ExecuteHooksAsync(ServiceRunningState.Running).ConfigureAwait(false);
       // Running lifecycle hooks (CopyToOnStart / ExecuteOnRunning) are orchestrated by the
       // builder so they run exactly once and Execute hooks fire AFTER wait conditions. They
@@ -374,6 +376,8 @@ namespace FluentDocker.Services.Impl
     #endregion
 
     #region Private Methods
+
+    internal void MarkRunning() => UpdateState(ServiceRunningState.Running);
 
     private void UpdateState(ServiceRunningState newState)
     {

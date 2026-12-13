@@ -239,7 +239,7 @@ namespace FluentDocker.Builders
 
           await StartContainersWithLinksAsync(scope, cancellationToken).ConfigureAwait(false);
 
-          // Execute deferred wait conditions for linked containers
+          // Run deferred setup and readiness after all linked containers have started.
           foreach (var operation in groupOperations)
           {
             if (operation.PostStartAsync != null)
@@ -281,22 +281,61 @@ namespace FluentDocker.Builders
     private static async Task StartContainersWithLinksAsync(
         BuildScope scope, CancellationToken cancellationToken)
     {
-      var containersToStart = scope.Results
-          .OfType<IContainerService>()
-          .Where(c => c.State != ServiceRunningState.Running &&
-                      c is not Services.Impl.ContainerService { IsReused: true })
+      var containers = scope.Results.OfType<Services.Impl.ContainerService>().ToList();
+      var pending = containers
+          .Where(c => c.DeferredStartLinks != null)
+          .GroupBy(c => c.Id, StringComparer.Ordinal)
           .ToList();
 
-      if (containersToStart.Count == 0)
+      if (pending.Count == 0)
         return;
+
+      var idsByLinkTarget = pending
+          .SelectMany(group => group
+              .Where(c => !string.IsNullOrEmpty(c.Name))
+              .Select(c => c.Name.TrimStart('/'))
+              .Append(group.Key)
+              .Select(target => (Target: target, Id: group.Key)))
+          .ToLookup(link => link.Target, link => link.Id, StringComparer.Ordinal);
+
+      var runningIds = containers
+          .Where(c => c.IsReused && c.State == ServiceRunningState.Running)
+          .Select(c => c.Id)
+          .ToHashSet(StringComparer.Ordinal);
 
       var driver = scope.Kernel.SysCtl<Drivers.IContainerDriver>(scope.DriverId);
       var context = new DriverContext(scope.DriverId);
 
-      foreach (var container in containersToStart)
+      while (pending.Count > 0)
       {
-        await container.StartAsync(cancellationToken).ConfigureAwait(false);
-        await WaitForContainerRunningAsync(driver, context, container.Id, cancellationToken).ConfigureAwait(false);
+        cancellationToken.ThrowIfCancellationRequested();
+
+        var index = pending.FindIndex(group => runningIds.Contains(group.Key) || group
+            .SelectMany(c => c.DeferredStartLinks)
+            .Where(link => !string.IsNullOrEmpty(link))
+            .SelectMany(link => idsByLinkTarget[link.TrimStart('/')])
+            .All(runningIds.Contains));
+
+        if (index < 0)
+          throw new FluentDockerException("Cannot start linked containers because their links form a cycle.");
+
+        var references = pending[index];
+        var container = references.First();
+
+        if (!runningIds.Contains(container.Id))
+        {
+          await container.StartAsync(cancellationToken).ConfigureAwait(false);
+          await WaitForContainerRunningAsync(driver, context, container.Id, cancellationToken).ConfigureAwait(false);
+          runningIds.Add(container.Id);
+        }
+
+        foreach (var reference in references)
+        {
+          if (reference.State != ServiceRunningState.Running)
+            reference.MarkRunning();
+        }
+
+        pending.RemoveAt(index);
       }
     }
 
