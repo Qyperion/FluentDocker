@@ -24,6 +24,8 @@ namespace FluentDocker.Builders
   {
     private FluentDockerKernel _currentKernel;
     private string _currentDriverId;
+    private Func<Dictionary<string, string>, Dictionary<string, string>> _createLabels =
+        static labels => new(labels, labels.Comparer);
     private readonly List<BuildOperation> _operations = [];
 
     /// <summary>
@@ -94,7 +96,7 @@ namespace FluentDocker.Builders
     public Builder UseContainer(Action<IContainerBuilder> configure)
     {
       ValidateScope();
-      var builder = new ContainerBuilder(_currentKernel, _currentDriverId);
+      var builder = new ContainerBuilder(_currentKernel, _currentDriverId, _createLabels);
       configure(builder);
       _operations.Add(new BuildOperation(_currentKernel, _currentDriverId, async (scope, deferred, ct) =>
       {
@@ -125,10 +127,11 @@ namespace FluentDocker.Builders
 
       var kernel = _currentKernel;
       var driverId = _currentDriverId;
+      var createLabels = _createLabels;
       var builders = new ContainerBuilder[containers.Length];
       for (var i = 0; i < containers.Length; i++)
       {
-        var builder = new ContainerBuilder(kernel, driverId);
+        var builder = new ContainerBuilder(kernel, driverId, createLabels);
         containers[i](builder);
         if (builder.HasLinks)
           throw new ArgumentException("Use UseContainer for linked containers.", nameof(containers));
@@ -148,7 +151,7 @@ namespace FluentDocker.Builders
     public Builder UseNetwork(Action<INetworkBuilder> configure)
     {
       ValidateScope();
-      var builder = new NetworkBuilder(_currentKernel, _currentDriverId);
+      var builder = new NetworkBuilder(_currentKernel, _currentDriverId, _createLabels);
       configure(builder);
       AddOperation(async (scope, ct) => scope.AddResult(await builder.ExecuteAsync(scope, ct).ConfigureAwait(false)));
       return this;
@@ -160,7 +163,7 @@ namespace FluentDocker.Builders
     public Builder UseVolume(Action<IVolumeBuilder> configure)
     {
       ValidateScope();
-      var builder = new VolumeBuilder(_currentKernel, _currentDriverId);
+      var builder = new VolumeBuilder(_currentKernel, _currentDriverId, _createLabels);
       configure(builder);
       AddOperation(async (scope, ct) => scope.AddResult(await builder.ExecuteAsync(scope, ct).ConfigureAwait(false)));
       return this;

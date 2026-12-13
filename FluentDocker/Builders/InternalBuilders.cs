@@ -14,7 +14,9 @@ namespace FluentDocker.Builders
   /// <summary>
   /// Network builder implementation.
   /// </summary>
-  internal sealed class NetworkBuilder(FluentDockerKernel kernel, string driverId) : INetworkBuilder, IDriverScopedBuilder
+  internal sealed class NetworkBuilder(
+      FluentDockerKernel kernel, string driverId, Func<Dictionary<string, string>, Dictionary<string, string>> createLabels)
+      : INetworkBuilder, IDriverScopedBuilder
   {
     private readonly FluentDockerKernel _kernel = kernel;
     private readonly string _driverId = driverId;
@@ -77,7 +79,7 @@ namespace FluentDocker.Builders
         Gateway = _gateway,
         EnableIPv6 = _enableIPv6,
         Internal = _internal,
-        Labels = _labels,
+        Labels = createLabels(_labels),
         Options = _options
       };
 
@@ -101,7 +103,9 @@ namespace FluentDocker.Builders
   /// <summary>
   /// Volume builder implementation.
   /// </summary>
-  internal sealed class VolumeBuilder(FluentDockerKernel kernel, string driverId) : IVolumeBuilder, IDriverScopedBuilder
+  internal sealed class VolumeBuilder(
+      FluentDockerKernel kernel, string driverId, Func<Dictionary<string, string>, Dictionary<string, string>> createLabels)
+      : IVolumeBuilder, IDriverScopedBuilder
   {
     private readonly FluentDockerKernel _kernel = kernel;
     private readonly string _driverId = driverId;
@@ -128,22 +132,21 @@ namespace FluentDocker.Builders
       var driver = _kernel.SysCtl<Drivers.IVolumeDriver>(_driverId);
       var context = new DriverContext(_driverId);
 
-      // A named volume create can return an existing volume. Only a newly created volume
-      // receives this build's label, even if another client creates the same name concurrently.
-      var ownershipLabel = _removeOnDispose && !string.IsNullOrEmpty(_name)
-          ? $"fluentdocker.rollback.{Guid.NewGuid():N}"
-          : null;
-      var labels = ownershipLabel == null
-          ? _labels
-          : new Dictionary<string, string>(_labels) { [ownershipLabel] = "true" };
-
       var config = new Drivers.VolumeCreateConfig
       {
         Name = _name,
         Driver = _driver,
         DriverOpts = _driverOpts,
-        Labels = labels
+        Labels = createLabels(_labels)
       };
+
+      // A named volume create can return an existing volume. Only a newly created volume
+      // receives this build's label, even if another client creates the same name concurrently.
+      var ownershipLabel = _removeOnDispose && !string.IsNullOrEmpty(_name)
+          ? $"fluentdocker.rollback.{Guid.NewGuid():N}"
+          : null;
+      if (ownershipLabel != null)
+        config.Labels[ownershipLabel] = "true";
 
       var response = await driver.CreateAsync(context, config, cancellationToken).ConfigureAwait(false);
       if (!response.Success)
