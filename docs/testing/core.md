@@ -92,6 +92,43 @@ automatically truncated to `MaxDiagnosticLogLines` (default: 200). This prevents
 excessive memory usage from very large log outputs. The truncated output includes
 a count of omitted lines.
 
+## Builder Session Labels
+
+Call `WithSessionLabels(sessionId)` to label newly created resources from subsequent
+`UseContainer`, `UseNetwork`, and `UseVolume` declarations. The selected session
+carries across driver scopes. A later call changes the session for subsequent
+declarations. FluentDocker records the UTC creation timestamp when preparing the
+create request.
+
+Opting in sets `fluentdocker.session`, `fluentdocker.created-at`, and
+`fluentdocker.managed` and gives these values precedence over any manual labels
+with the same keys. Other labels are preserved. The setting applies to direct
+Builder operations. Existing resources keep their labels, including a volume
+that Docker reuses by name. A reused volume retains its usual disposal behavior,
+including removal when requested with `RemoveOnDispose()`. Compose services, pods,
+and volumes automatically created by the engine for a mount are outside this setting.
+
+`TopologyResource` requires explicit Builder opt-in even when
+`DockerResourceOptions.EnableSessionLabels` is enabled. Use the same session ID
+for the topology options and its Builder declarations when coordinating cleanup.
+
+```csharp
+var options = new DockerResourceOptions { SessionId = SessionLabel.NewSessionId() };
+
+await using var topology = new TopologyResource(kernel, builder => builder
+    .WithSessionLabels(options.SessionId)
+    .UseNetwork(n => n.WithName("test-app-net").RemoveOnDispose())
+    .UseContainer(c => c.UseImage("nginx:alpine").WithNetwork("test-app-net")), options);
+
+await topology.InitializeAsync(cancellationToken);
+```
+
+Labels identify resources and their session. `CleanupOrphansOnInit` is a separate
+opt-in that runs cleanup in the resource's selected driver scope. Cleanup can
+preserve the given session ID and can remove resources belonging to other
+sessions. Use it on an isolated daemon or coordinate cleanup with other active
+sessions.
+
 ## Wait Conditions (Builder)
 
 The container builder provides built-in wait conditions that block until the

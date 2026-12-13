@@ -9,6 +9,10 @@ namespace FluentDocker.Tests.Integration.DockerCliDriver
   public partial class ContainerDriverTests
   {
     [Fact]
+    public Task ResourceDiscovery_PerBuildSessionLabelsPreserveExistingDockerVolume() =>
+        BuilderSessionLabelScenario.VerifyDockerVolumesAsync(Kernel, DriverId);
+
+    [Fact]
     [Trait("Category", "WindowsEngineSmoke")]
     public async Task Kill_MissingContainerReturnsNotFound()
     {

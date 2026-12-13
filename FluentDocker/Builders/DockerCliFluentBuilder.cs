@@ -20,6 +20,13 @@ namespace FluentDocker.Builders
       _inner = inner;
     }
 
+    /// <inheritdoc cref="Builder.WithSessionLabels"/>
+    public DockerCliFluentBuilder WithSessionLabels(string sessionId)
+    {
+      _inner.WithSessionLabels(sessionId);
+      return this;
+    }
+
     /// <summary>
     /// Adds a container operation.
     /// </summary>

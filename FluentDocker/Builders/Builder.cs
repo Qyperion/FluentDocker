@@ -22,6 +22,7 @@ namespace FluentDocker.Builders
   {
     private FluentDockerKernel _currentKernel;
     private string _currentDriverId;
+    private string _sessionId;
     private readonly List<BuildOperation> _operations = [];
 
     /// <summary>
@@ -87,12 +88,24 @@ namespace FluentDocker.Builders
     #region Common Operations
 
     /// <summary>
+    /// Applies the standard session labels to subsequently declared containers, networks and volumes
+    /// when they are created. The setting carries across driver scopes.
+    /// </summary>
+    /// <param name="sessionId">Non-empty ID of the resource session.</param>
+    public Builder WithSessionLabels(string sessionId)
+    {
+      ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
+      _sessionId = sessionId;
+      return this;
+    }
+
+    /// <summary>
     /// Adds a container operation to the current scope.
     /// </summary>
     public Builder UseContainer(Action<IContainerBuilder> configure)
     {
       ValidateScope();
-      var builder = new ContainerBuilder(_currentKernel, _currentDriverId);
+      var builder = new ContainerBuilder(_currentKernel, _currentDriverId, _sessionId);
       configure(builder);
       _operations.Add(new BuildOperation
       {
@@ -110,7 +123,7 @@ namespace FluentDocker.Builders
     public Builder UseNetwork(Action<INetworkBuilder> configure)
     {
       ValidateScope();
-      var builder = new NetworkBuilder(_currentKernel, _currentDriverId);
+      var builder = new NetworkBuilder(_currentKernel, _currentDriverId, _sessionId);
       configure(builder);
       _operations.Add(new BuildOperation
       {
@@ -127,7 +140,7 @@ namespace FluentDocker.Builders
     public Builder UseVolume(Action<IVolumeBuilder> configure)
     {
       ValidateScope();
-      var builder = new VolumeBuilder(_currentKernel, _currentDriverId);
+      var builder = new VolumeBuilder(_currentKernel, _currentDriverId, _sessionId);
       configure(builder);
       _operations.Add(new BuildOperation
       {

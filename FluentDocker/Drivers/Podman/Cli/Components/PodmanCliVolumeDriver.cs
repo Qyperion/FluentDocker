@@ -37,7 +37,7 @@ namespace FluentDocker.Drivers.Podman.Cli.Components
           args += $" --opt {opt.Key}={opt.Value}";
 
         foreach (var label in config.Labels)
-          args += $" --label {label.Key}={label.Value}";
+          args += $" --label {QuoteArgumentIfNeeded($"{label.Key}={label.Value}")}";
 
         if (!string.IsNullOrEmpty(config.Name))
           args += $" {config.Name}";

@@ -44,7 +44,7 @@ namespace FluentDocker.Drivers.Podman.Cli.Components
         foreach (var opt in config.Options)
           args += $" --opt {opt.Key}={opt.Value}";
         foreach (var label in config.Labels)
-          args += $" --label {label.Key}={label.Value}";
+          args += $" --label {QuoteArgumentIfNeeded($"{label.Key}={label.Value}")}";
 
         if (!string.IsNullOrEmpty(config.Name))
           args += $" {config.Name}";
@@ -238,7 +238,9 @@ namespace FluentDocker.Drivers.Podman.Cli.Components
         Scope = token.GetStringOrDefault("Scope"),
         IPv6 = token.GetBoolOrDefault("IPv6Enabled") || token.GetBoolOrDefault("ipv6_enabled"),
         Internal = token.GetBoolOrDefault("Internal") || token.GetBoolOrDefault("internal"),
-        Labels = token.GetStringDictionary("Labels")
+        Labels = token.Prop("Labels")?.ValueKind == JsonValueKind.Object
+            ? token.GetStringDictionary("Labels")
+            : token.GetStringDictionary("labels")
       };
     }
 
