@@ -6,6 +6,7 @@ using System.Threading.Tasks;
 using FluentDocker.Common;
 using FluentDocker.Kernel;
 using FluentDocker.Model.Drivers;
+using FluentDocker.Model.Kernel;
 using FluentDocker.Services;
 
 namespace FluentDocker.Builders
@@ -45,7 +46,7 @@ namespace FluentDocker.Builders
     public INetworkBuilder WithLabel(string key, string value) { _labels[key] = value; return this; }
     public INetworkBuilder WithOption(string key, string value) { _options[key] = value; return this; }
 
-    public async Task<IServiceAsync> ExecuteAsync(CancellationToken cancellationToken)
+    public async Task<IServiceAsync> ExecuteAsync(BuildScope scope, CancellationToken cancellationToken)
     {
       var driver = _kernel.SysCtl<Drivers.INetworkDriver>(_driverId);
       var context = new DriverContext(_driverId);
@@ -88,8 +89,12 @@ namespace FluentDocker.Builders
         throw new DriverException($"Failed to create network: {response.Error}",
             response.ErrorCode, response.ErrorContext);
 
-      return new Services.Impl.NetworkService(
+      var service = new Services.Impl.NetworkService(
           _kernel, _driverId, response.Data.Id, _name, _removeOnDispose);
+      if (_removeOnDispose)
+        scope.TrackRollback(ct => service.RemoveAsync(force: true, cancellationToken: ct));
+
+      return service;
     }
   }
 
@@ -118,17 +123,26 @@ namespace FluentDocker.Builders
     public IVolumeBuilder WithDriverOption(string key, string value) { _driverOpts[key] = value; return this; }
     public IVolumeBuilder WithLabel(string key, string value) { _labels[key] = value; return this; }
 
-    public async Task<IServiceAsync> ExecuteAsync(CancellationToken cancellationToken)
+    public async Task<IServiceAsync> ExecuteAsync(BuildScope scope, CancellationToken cancellationToken)
     {
       var driver = _kernel.SysCtl<Drivers.IVolumeDriver>(_driverId);
       var context = new DriverContext(_driverId);
+
+      // A named volume create can return an existing volume. Only a newly created volume
+      // receives this build's label, even if another client creates the same name concurrently.
+      var ownershipLabel = _removeOnDispose && !string.IsNullOrEmpty(_name)
+          ? $"fluentdocker.rollback.{Guid.NewGuid():N}"
+          : null;
+      var labels = ownershipLabel == null
+          ? _labels
+          : new Dictionary<string, string>(_labels) { [ownershipLabel] = "true" };
 
       var config = new Drivers.VolumeCreateConfig
       {
         Name = _name,
         Driver = _driver,
         DriverOpts = _driverOpts,
-        Labels = _labels
+        Labels = labels
       };
 
       var response = await driver.CreateAsync(context, config, cancellationToken).ConfigureAwait(false);
@@ -136,8 +150,25 @@ namespace FluentDocker.Builders
         throw new DriverException($"Failed to create volume: {response.Error}",
             response.ErrorCode, response.ErrorContext);
 
-      return new Services.Impl.VolumeService(
+      var service = new Services.Impl.VolumeService(
           _kernel, _driverId, response.Data.Name, _driver, _removeOnDispose);
+      if (_removeOnDispose)
+        scope.TrackRollback(ct => RollbackVolumeAsync(service, ownershipLabel, ct));
+
+      return service;
+    }
+
+    private static async Task RollbackVolumeAsync(
+        Services.Impl.VolumeService service, string ownershipLabel, CancellationToken cancellationToken)
+    {
+      if (ownershipLabel != null)
+      {
+        var volume = await service.InspectAsync(cancellationToken).ConfigureAwait(false);
+        if (volume?.Labels?.ContainsKey(ownershipLabel) != true)
+          return;
+      }
+
+      await service.RemoveAsync(cancellationToken: cancellationToken).ConfigureAwait(false);
     }
   }
 
@@ -229,7 +260,7 @@ namespace FluentDocker.Builders
     public IComposeBuilder WithProfiles(params string[] profiles) { _profiles.AddRange(profiles); return this; }
     public IComposeBuilder ConnectToExisting(bool connect = true) { _attachToExisting = connect; return this; }
 
-    public async Task<IServiceAsync> ExecuteAsync(CancellationToken cancellationToken)
+    public async Task<IServiceAsync> ExecuteAsync(BuildScope scope, CancellationToken cancellationToken)
     {
       var driver = _kernel.SysCtl<Drivers.IComposeDriver>(_driverId);
       var context = new DriverContext(_driverId);
@@ -271,10 +302,12 @@ namespace FluentDocker.Builders
         throw new DriverException($"Failed to start compose: {response.Error}",
             response.ErrorCode, response.ErrorContext);
 
-      return new Services.Impl.ComposeService(
+      var service = new Services.Impl.ComposeService(
           _kernel, _driverId, _composeFiles,
           response.Data.ProjectName ?? _projectName,
           _removeVolumes, _removeImages);
+      scope.TrackRollback(ct => service.RemoveAsync(force: true, cancellationToken: ct));
+      return service;
     }
   }
 }

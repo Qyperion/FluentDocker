@@ -221,8 +221,9 @@ namespace FluentDocker.Tests.CoreTests.BuilderTests
           BindingFlags.Instance | BindingFlags.Public | BindingFlags.NonPublic);
       Assert.NotNull(executeMethod);
 
-      var task = (Task<IServiceAsync>)executeMethod.Invoke(
-          builder, [CancellationToken.None]);
+      var driverScope = (IDriverScopedBuilder)builder;
+      var scope = new FluentDocker.Model.Kernel.BuildScope(driverScope.Kernel, driverScope.DriverId);
+      var task = (Task<IServiceAsync>)executeMethod.Invoke(builder, [scope, CancellationToken.None]);
       return await task;
     }
 

@@ -99,6 +99,7 @@ namespace FluentDocker.Services.Impl
     public ServiceRunningState State => _state;
 
     internal bool IsReused { get; init; }
+    internal bool RunRemovalHooksOnRollback { get; set; }
 
     internal IReadOnlyList<string> DeferredStartLinks { get; set; }
 
@@ -205,7 +206,12 @@ namespace FluentDocker.Services.Impl
       await ExecuteHooksAsync(ServiceRunningState.Stopped).ConfigureAwait(false);
     }
 
-    internal async Task RemoveAfterFailedBuildAsync(CancellationToken cancellationToken)
+    internal Task RollbackBuildAsync(CancellationToken cancellationToken) =>
+        RunRemovalHooksOnRollback
+            ? RemoveAsync(force: true, cancellationToken: cancellationToken)
+            : RemoveAfterFailedBuildAsync(cancellationToken);
+
+    private async Task RemoveAfterFailedBuildAsync(CancellationToken cancellationToken)
     {
       var driver = _kernel.SysCtl<IContainerDriver>(_driverId);
       var response = await driver.RemoveAsync(new DriverContext(_driverId), _containerId,

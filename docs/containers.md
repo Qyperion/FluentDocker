@@ -23,9 +23,10 @@ container runtimes.
 ```csharp
 using FluentDocker.Kernel;
 using FluentDocker.Builders;
+using Microsoft.Extensions.Logging.Abstractions;
 
 // Create kernel (multiple kernels per app are supported)
-using var kernel = FluentDockerKernel.Create()
+using var kernel = FluentDockerKernel.Create(NullLoggerFactory.Instance)
     .WithDockerCli("docker", d => d.AsDefault())
     .Build();
 ```
@@ -49,6 +50,47 @@ using var results = new Builder()
 var container = results.Containers.First();
 // Container is already running at this point
 ```
+
+### Parallel Readiness for Independent Containers
+
+Use `UseParallelContainers` when containers can become ready independently. Each call
+adds one group to the current kernel and driver scope.
+
+```csharp
+await using var results = await new Builder()
+    .WithinDockerCli("docker", kernel)
+    .UseParallelContainers(
+        maxParallelism: 2,
+        containers:
+        [
+            c => c.UseImage("redis:alpine")
+                .WaitForLogMessage("Ready to accept connections", 30_000),
+            c => c.UseImage("nginx:alpine")
+                .ExposePort("80")
+                .WaitForPort("80/tcp", 30_000)
+        ])
+    .BuildAsync();
+```
+
+FluentDocker creates and starts each container in declaration order. Once all group
+members have started, up to `maxParallelism` post-start chains run concurrently. Each
+new container checks that it is running, performs its `CopyToOnStart` hooks, completes
+its readiness conditions in order, and then runs its `ExecuteOnRunning` commands.
+A limit of `1` runs those chains sequentially after all group members have started.
+Containers appear in the results in declaration order.
+
+Members of a group must be independent, including dependencies through a network,
+shared external state, or custom readiness callbacks. Concurrent callbacks can have
+shared side effects, so synchronize access to any state they share. Use ordinary
+`UseContainer` for linked containers. Ordinary operations retain their usual order,
+including deferred startup for links. Each group finishes before the next group or
+regular operation in that scope. Driver scopes execute sequentially.
+
+`ReuseIfExists()` checks readiness for a reused container and only starts it if needed.
+Creation hooks run for newly created containers. If the build fails, active readiness
+chains receive cancellation and finish before rollback. Rollback preserves reused containers.
+For named volumes configured with `RemoveOnDispose()`, an internal creation label lets
+rollback verify ownership before removing a volume.
 
 ### Stop and Start Cycle
 

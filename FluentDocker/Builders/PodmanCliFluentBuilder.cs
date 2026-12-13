@@ -29,6 +29,13 @@ namespace FluentDocker.Builders
       return this;
     }
 
+    /// <inheritdoc cref="Builder.UseParallelContainers"/>
+    public PodmanCliFluentBuilder UseParallelContainers(int maxParallelism, params Action<IContainerBuilder>[] containers)
+    {
+      _inner.UseParallelContainers(maxParallelism, containers);
+      return this;
+    }
+
     /// <summary>
     /// Adds a network operation.
     /// </summary>

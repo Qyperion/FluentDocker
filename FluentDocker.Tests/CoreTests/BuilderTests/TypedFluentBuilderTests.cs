@@ -13,6 +13,24 @@ namespace FluentDocker.Tests.CoreTests.BuilderTests
   [Trait("Category", "Unit")]
   public class TypedFluentBuilderTests
   {
+
+    [Fact]
+    public async Task UseParallelContainers_PreservesAllFluentEntryPoints()
+    {
+      var (kernel, _) = await MockKernelBuilderExtensions.CreateWithMockDriverAsync("docker");
+      await using var ownedKernel = kernel;
+      Action<IContainerBuilder> configure = c => c.UseImage("alpine");
+
+      Assert.IsType<Builder>(new Builder().WithinDriver("docker", kernel)
+          .UseParallelContainers(1, configure).UseContainer(configure));
+      Assert.IsType<DockerCliFluentBuilder>(new Builder().WithinDockerCli("docker", kernel)
+          .UseParallelContainers(1, configure).UseCompose(c => c.WithComposeFile("compose.yaml")));
+      Assert.IsType<DockerApiFluentBuilder>(new Builder().WithinDockerApi("docker", kernel)
+          .UseParallelContainers(1, configure).UseContainer(configure));
+      Assert.IsType<PodmanCliFluentBuilder>(new Builder().WithinPodmanCli("docker", kernel)
+          .UseParallelContainers(1, configure).UsePod(p => p.WithName("pod")));
+    }
+
     #region WithinDockerCli
 
     [Fact]

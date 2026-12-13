@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentDocker.Services;
+using FluentDocker.Services.Impl;
 using Microsoft.Extensions.Logging;
 
 namespace FluentDocker.Model.Kernel
@@ -19,6 +20,8 @@ namespace FluentDocker.Model.Kernel
   public class BuildScope(global::FluentDocker.Kernel.FluentDockerKernel kernel, string driverId)
   {
     private readonly List<IServiceAsync> _results = [];
+    private readonly List<ContainerService> _createdContainers = [];
+    private readonly List<Func<CancellationToken, Task>> _rollback = [];
     private readonly ILogger<BuildScope> _logger = kernel.LoggerFactory.CreateLogger<BuildScope>();
 
     /// <summary>
@@ -48,8 +51,54 @@ namespace FluentDocker.Model.Kernel
       }
     }
 
-    internal Task RollbackAsync(CancellationToken cancellationToken) =>
-        DisposeServicesAsync(rollback: true, cancellationToken);
+    internal void TrackContainer(ContainerService service) => _createdContainers.Add(service);
+
+    internal void TrackRollback(Func<CancellationToken, Task> cleanup) => _rollback.Add(cleanup);
+
+    internal void RecordLinkedStart(string id)
+    {
+      // Linked containers may start in a different order than they were created.
+      var index = _createdContainers.FindIndex(container => container.Id == id);
+      if (index < 0)
+        return;
+
+      var container = _createdContainers[index];
+      _createdContainers.RemoveAt(index);
+      _createdContainers.Add(container);
+    }
+
+    internal void ClearRollback()
+    {
+      _createdContainers.Clear();
+      _rollback.Clear();
+    }
+
+    internal async Task RollbackAsync(CancellationToken cancellationToken)
+    {
+      // Containers can depend on networks, volumes and pods in this scope.
+      for (var index = _createdContainers.Count - 1; index >= 0 && !cancellationToken.IsCancellationRequested; index--)
+        await TryRollbackAsync(_createdContainers[index].RollbackBuildAsync, cancellationToken).ConfigureAwait(false);
+
+      for (var index = _rollback.Count - 1; index >= 0 && !cancellationToken.IsCancellationRequested; index--)
+        await TryRollbackAsync(_rollback[index], cancellationToken).ConfigureAwait(false);
+
+      ClearRollback();
+      _results.Clear();
+    }
+
+    private async Task TryRollbackAsync(Func<CancellationToken, Task> cleanup, CancellationToken cancellationToken)
+    {
+      try
+      {
+        // Lifecycle hooks can run synchronously before returning a task.
+        var task = Task.Run(() => cleanup(cancellationToken), cancellationToken);
+        await task.WaitAsync(cancellationToken).ConfigureAwait(false);
+      }
+      catch (Exception ex)
+      {
+        _logger.LogWarning(ex, "BuildScope async disposal failed");
+      }
+    }
 
     /// <summary>
     /// Disposes all services in this scope asynchronously.
@@ -58,34 +107,15 @@ namespace FluentDocker.Model.Kernel
     /// Optional token that bounds the total cleanup time.
     /// When cancelled, remaining service disposals are abandoned.
     /// </param>
-    public Task DisposeAllAsync(CancellationToken cancellationToken = default) =>
-        DisposeServicesAsync(rollback: false, cancellationToken);
-
-    private async Task DisposeServicesAsync(bool rollback, CancellationToken cancellationToken)
+    public async Task DisposeAllAsync(CancellationToken cancellationToken = default)
     {
       foreach (var service in _results)
       {
         try
         {
-          Task task;
-
-          if (rollback && service is Services.Impl.ContainerService container)
-          {
-            if (container.IsReused)
-              continue;
-
-            // Lifecycle hooks may run synchronously before RemoveAsync yields.
-            task = Task.Run(
-                () => container.RemoveAsync(force: true, cancellationToken: cancellationToken),
-                cancellationToken);
-          }
-          else
-          {
-            task = service is IAsyncDisposable asyncDisposable
-                ? asyncDisposable.DisposeAsync().AsTask()
-                : Task.Run(() => service.Dispose(), CancellationToken.None);
-          }
-
+          var task = service is IAsyncDisposable asyncDisposable
+              ? asyncDisposable.DisposeAsync().AsTask()
+              : Task.Run(() => service.Dispose(), CancellationToken.None);
           await task.WaitAsync(cancellationToken).ConfigureAwait(false);
         }
         catch (Exception ex)

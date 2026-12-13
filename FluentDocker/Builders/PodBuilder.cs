@@ -5,6 +5,7 @@ using FluentDocker.Common;
 using FluentDocker.Drivers.Podman;
 using FluentDocker.Kernel;
 using FluentDocker.Model.Drivers;
+using FluentDocker.Model.Kernel;
 using FluentDocker.Services;
 
 namespace FluentDocker.Builders
@@ -46,7 +47,7 @@ namespace FluentDocker.Builders
     public IPodBuilder WithHostname(string hostname) { _hostname = hostname; return this; }
     public IPodBuilder RemoveOnDispose() { _removeOnDispose = true; return this; }
 
-    public async Task<IServiceAsync> ExecuteAsync(CancellationToken cancellationToken)
+    public async Task<IServiceAsync> ExecuteAsync(BuildScope scope, CancellationToken cancellationToken)
     {
       var driver = _kernel.SysCtl<IPodmanPodDriver>(_driverId);
       var context = new DriverContext(_driverId);
@@ -70,6 +71,9 @@ namespace FluentDocker.Builders
 
       var service = new Services.Impl.PodService(
           _kernel, _driverId, response.Data.Id, _name, _removeOnDispose);
+      if (_removeOnDispose)
+        scope.TrackRollback(ct => service.RemoveAsync(force: true, cancellationToken: ct));
+
       await service.StartAsync(cancellationToken).ConfigureAwait(false);
       return service;
     }

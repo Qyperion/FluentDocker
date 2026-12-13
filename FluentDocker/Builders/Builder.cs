@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using System.Runtime.ExceptionServices;
 using System.Threading;
 using System.Threading.Tasks;
 using FluentDocker.Common;
@@ -8,6 +9,7 @@ using FluentDocker.Kernel;
 using FluentDocker.Model.Drivers;
 using FluentDocker.Model.Kernel;
 using FluentDocker.Services;
+using FluentDocker.Services.Impl;
 using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 
@@ -94,13 +96,49 @@ namespace FluentDocker.Builders
       ValidateScope();
       var builder = new ContainerBuilder(_currentKernel, _currentDriverId);
       configure(builder);
-      _operations.Add(new BuildOperation
+      _operations.Add(new BuildOperation(_currentKernel, _currentDriverId, async (scope, deferred, ct) =>
       {
-        Kernel = _currentKernel,
-        DriverId = _currentDriverId,
-        ExecuteAsync = ct => builder.ExecuteAsync(ct),
-        PostStartAsync = ct => builder.ExecuteDeferredWaitConditionsAsync(ct)
-      });
+        var service = await CreateAndStartContainerAsync(builder, scope, ct).ConfigureAwait(false);
+        if (builder.HasLinks)
+          deferred.Add(token => builder.RunPostStartAsync(service, runHooksForReuse: true, token));
+        else
+          await builder.RunPostStartAsync(service, runHooksForReuse: true, ct).ConfigureAwait(false);
+
+        AddContainerResult(scope, service);
+      }));
+      return this;
+    }
+
+    /// <summary>
+    /// Adds a group of independent containers. Containers are created and started in declaration
+    /// order before their post-start setup and readiness run with the specified concurrency limit.
+    /// </summary>
+    /// <param name="maxParallelism">Maximum number of concurrent post-start chains. Must be positive.</param>
+    /// <param name="containers">One or more container configurations. Linked containers require <see cref="UseContainer"/>.</param>
+    public Builder UseParallelContainers(int maxParallelism, params Action<IContainerBuilder>[] containers)
+    {
+      ValidateScope();
+      ArgumentOutOfRangeException.ThrowIfNegativeOrZero(maxParallelism);
+      ArgumentNullException.ThrowIfNull(containers);
+      if (containers.Length == 0 || Array.Exists(containers, configure => configure == null))
+        throw new ArgumentException("Provide at least one non-null container configurator.", nameof(containers));
+
+      var kernel = _currentKernel;
+      var driverId = _currentDriverId;
+      var builders = new ContainerBuilder[containers.Length];
+      for (var i = 0; i < containers.Length; i++)
+      {
+        var builder = new ContainerBuilder(kernel, driverId);
+        containers[i](builder);
+        if (builder.HasLinks)
+          throw new ArgumentException("Use UseContainer for linked containers.", nameof(containers));
+
+        builder.Validate();
+        builders[i] = builder;
+      }
+
+      _operations.Add(new BuildOperation(kernel, driverId,
+          (scope, _, ct) => ExecuteParallelContainersAsync(builders, maxParallelism, scope, ct)));
       return this;
     }
 
@@ -112,12 +150,7 @@ namespace FluentDocker.Builders
       ValidateScope();
       var builder = new NetworkBuilder(_currentKernel, _currentDriverId);
       configure(builder);
-      _operations.Add(new BuildOperation
-      {
-        Kernel = _currentKernel,
-        DriverId = _currentDriverId,
-        ExecuteAsync = ct => builder.ExecuteAsync(ct)
-      });
+      AddOperation(async (scope, ct) => scope.AddResult(await builder.ExecuteAsync(scope, ct).ConfigureAwait(false)));
       return this;
     }
 
@@ -129,12 +162,7 @@ namespace FluentDocker.Builders
       ValidateScope();
       var builder = new VolumeBuilder(_currentKernel, _currentDriverId);
       configure(builder);
-      _operations.Add(new BuildOperation
-      {
-        Kernel = _currentKernel,
-        DriverId = _currentDriverId,
-        ExecuteAsync = ct => builder.ExecuteAsync(ct)
-      });
+      AddOperation(async (scope, ct) => scope.AddResult(await builder.ExecuteAsync(scope, ct).ConfigureAwait(false)));
       return this;
     }
 
@@ -148,12 +176,7 @@ namespace FluentDocker.Builders
       ValidateScope();
       var builder = new ComposeBuilder(_currentKernel, _currentDriverId);
       configure(builder);
-      _operations.Add(new BuildOperation
-      {
-        Kernel = _currentKernel,
-        DriverId = _currentDriverId,
-        ExecuteAsync = ct => builder.ExecuteAsync(ct)
-      });
+      AddOperation(async (scope, ct) => scope.AddResult(await builder.ExecuteAsync(scope, ct).ConfigureAwait(false)));
       return this;
     }
 
@@ -167,12 +190,7 @@ namespace FluentDocker.Builders
       ValidateScope();
       var builder = new PodBuilder(_currentKernel, _currentDriverId);
       configure(builder);
-      _operations.Add(new BuildOperation
-      {
-        Kernel = _currentKernel,
-        DriverId = _currentDriverId,
-        ExecuteAsync = ct => builder.ExecuteAsync(ct)
-      });
+      AddOperation(async (scope, ct) => scope.AddResult(await builder.ExecuteAsync(scope, ct).ConfigureAwait(false)));
       return this;
     }
 
@@ -185,12 +203,8 @@ namespace FluentDocker.Builders
       var imageBuilder = new ImageBuilder(_currentKernel, _currentDriverId, imageName);
       var dockerfileBuilder = imageBuilder.From();
       configure(dockerfileBuilder);
-      _operations.Add(new BuildOperation
-      {
-        Kernel = _currentKernel,
-        DriverId = _currentDriverId,
-        ExecuteAsync = async ct => (IServiceAsync)await imageBuilder.ExecuteAsync(ct).ConfigureAwait(false)
-      });
+      AddOperation(async (scope, ct) =>
+          scope.AddResult((IServiceAsync)await imageBuilder.ExecuteAsync(ct).ConfigureAwait(false)));
       return this;
     }
 
@@ -230,21 +244,18 @@ namespace FluentDocker.Builders
           var scope = new BuildScope(key.Kernel, key.DriverId);
           scopes[key] = scope;
 
-          var groupOperations = group.ToList();
-          foreach (var operation in groupOperations)
+          var deferred = new List<Func<CancellationToken, Task>>();
+          foreach (var operation in group)
           {
-            var service = await operation.ExecuteAsync(cancellationToken).ConfigureAwait(false);
-            scope.AddResult(service);
+            cancellationToken.ThrowIfCancellationRequested();
+            await operation.ExecuteAsync(scope, deferred, cancellationToken).ConfigureAwait(false);
           }
 
           await StartContainersWithLinksAsync(scope, cancellationToken).ConfigureAwait(false);
 
           // Run deferred setup and readiness after all linked containers have started.
-          foreach (var operation in groupOperations)
-          {
-            if (operation.PostStartAsync != null)
-              await operation.PostStartAsync(cancellationToken).ConfigureAwait(false);
-          }
+          foreach (var complete in deferred)
+            await complete(cancellationToken).ConfigureAwait(false);
         }
       }
       catch (Exception ex)
@@ -256,11 +267,14 @@ namespace FluentDocker.Builders
         // Use a bounded timeout so cleanup cannot hang indefinitely when the daemon is unhealthy.
         using var cleanupCts = new CancellationTokenSource(effectiveCleanupTimeout);
 
-        foreach (var scope in scopes.Values)
+        foreach (var scope in scopes.Values.Reverse())
           await scope.RollbackAsync(cleanupCts.Token).ConfigureAwait(false);
 
         throw;
       }
+
+      foreach (var scope in scopes.Values)
+        scope.ClearRollback();
 
       return new BuildResults([.. scopes.Values]);
     }
@@ -278,10 +292,94 @@ namespace FluentDocker.Builders
       _currentDriverId = driverId;
     }
 
+    private void AddOperation(Func<BuildScope, CancellationToken, Task> executeAsync)
+    {
+      _operations.Add(new BuildOperation(_currentKernel, _currentDriverId, (scope, _, ct) => executeAsync(scope, ct)));
+    }
+
+    private static async Task<ContainerService> CreateAndStartContainerAsync(
+        ContainerBuilder builder, BuildScope scope, CancellationToken cancellationToken)
+    {
+      cancellationToken.ThrowIfCancellationRequested();
+      var service = await builder.CreateOrReuseAsync(cancellationToken).ConfigureAwait(false);
+      if (!service.IsReused)
+        scope.TrackContainer(service);
+
+      await builder.StartAsync(service, cancellationToken).ConfigureAwait(false);
+      return service;
+    }
+
+    private static async Task ExecuteParallelContainersAsync(
+        IReadOnlyList<ContainerBuilder> builders, int maxParallelism, BuildScope scope, CancellationToken cancellationToken)
+    {
+      var services = new ContainerService[builders.Count];
+      try
+      {
+        for (var i = 0; i < builders.Count; i++)
+          services[i] = await CreateAndStartContainerAsync(builders[i], scope, cancellationToken).ConfigureAwait(false);
+      }
+      catch (DriverException ex) when (cancellationToken.IsCancellationRequested)
+      {
+        // Some drivers report a canceled create or start as a command failure.
+        throw new OperationCanceledException("Container provisioning was canceled.", ex, cancellationToken);
+      }
+
+      await RunParallelPostStartAsync(builders, services, maxParallelism, cancellationToken).ConfigureAwait(false);
+
+      foreach (var service in services)
+        AddContainerResult(scope, service);
+    }
+
+    private static async Task RunParallelPostStartAsync(
+        IReadOnlyList<ContainerBuilder> builders, IReadOnlyList<ContainerService> services, int maxParallelism,
+        CancellationToken cancellationToken)
+    {
+      ExceptionDispatchInfo firstFailure = null;
+      try
+      {
+        await Parallel.ForEachAsync(Enumerable.Range(0, builders.Count), new ParallelOptions
+        {
+          MaxDegreeOfParallelism = maxParallelism,
+          CancellationToken = cancellationToken,
+          TaskScheduler = TaskScheduler.Default
+        }, async (index, token) =>
+        {
+          if (Volatile.Read(ref firstFailure) != null)
+            return;
+
+          try
+          {
+            await builders[index].RunPostStartAsync(services[index], runHooksForReuse: false, token).ConfigureAwait(false);
+          }
+          catch (Exception ex)
+          {
+            var failure = cancellationToken.IsCancellationRequested
+                ? new OperationCanceledException("Container readiness was canceled.", ex, cancellationToken)
+                : ex;
+            Interlocked.CompareExchange(ref firstFailure, ExceptionDispatchInfo.Capture(failure), null);
+            throw;
+          }
+        }).ConfigureAwait(false);
+      }
+      catch
+      {
+        // The workers have drained. Preserve the first fault even if the caller canceled in the meantime.
+        firstFailure?.Throw();
+        throw;
+      }
+    }
+
+    private static void AddContainerResult(BuildScope scope, ContainerService service)
+    {
+      // Preserve removal hooks for containers that reached the build results.
+      service.RunRemovalHooksOnRollback = true;
+      scope.AddResult(service);
+    }
+
     private static async Task StartContainersWithLinksAsync(
         BuildScope scope, CancellationToken cancellationToken)
     {
-      var containers = scope.Results.OfType<Services.Impl.ContainerService>().ToList();
+      var containers = scope.Results.OfType<ContainerService>().ToList();
       var pending = containers
           .Where(c => c.DeferredStartLinks != null)
           .GroupBy(c => c.Id, StringComparer.Ordinal)
@@ -324,8 +422,9 @@ namespace FluentDocker.Builders
 
         if (!runningIds.Contains(container.Id))
         {
+          scope.RecordLinkedStart(container.Id);
           await container.StartAsync(cancellationToken).ConfigureAwait(false);
-          await WaitForContainerRunningAsync(driver, context, container.Id, cancellationToken).ConfigureAwait(false);
+          await ContainerBuilder.WaitForContainerRunningAsync(driver, context, container.Id, cancellationToken).ConfigureAwait(false);
           runningIds.Add(container.Id);
         }
 
@@ -336,22 +435,6 @@ namespace FluentDocker.Builders
         }
 
         pending.RemoveAt(index);
-      }
-    }
-
-    private static async Task WaitForContainerRunningAsync(
-        Drivers.IContainerDriver driver, DriverContext context,
-        string containerId, CancellationToken cancellationToken)
-    {
-      const int maxAttempts = 30;
-      const int delayMs = 100;
-      for (var i = 0; i < maxAttempts; i++)
-      {
-        var inspectResult = await driver.InspectAsync(
-            context, containerId, cancellationToken).ConfigureAwait(false);
-        if (inspectResult.Success && inspectResult.Data?.State?.Running == true)
-          return;
-        await Task.Delay(delayMs, cancellationToken).ConfigureAwait(false);
       }
     }
 
@@ -370,18 +453,10 @@ namespace FluentDocker.Builders
   /// <summary>
   /// Represents a build operation to be executed.
   /// </summary>
-  internal sealed class BuildOperation
-  {
-    public FluentDockerKernel Kernel { get; set; }
-    public string DriverId { get; set; }
-    public Func<CancellationToken, Task<IServiceAsync>> ExecuteAsync { get; set; }
-
-    /// <summary>
-    /// Optional post-start callback for executing deferred operations
-    /// (e.g., wait conditions on linked containers).
-    /// </summary>
-    public Func<CancellationToken, Task> PostStartAsync { get; set; }
-  }
+  internal sealed record BuildOperation(
+      FluentDockerKernel Kernel,
+      string DriverId,
+      Func<BuildScope, List<Func<CancellationToken, Task>>, CancellationToken, Task> ExecuteAsync);
 
   /// <summary>
   /// Interface for the v3.0.0 fluent builder.

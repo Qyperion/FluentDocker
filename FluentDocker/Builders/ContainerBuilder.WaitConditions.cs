@@ -94,30 +94,29 @@ namespace FluentDocker.Builders
     #endregion
 
     /// <summary>
-    /// Executes wait conditions that were deferred because the container had links.
-    /// Called by Builder after all linked containers have been started.
-    /// </summary>
-    internal async Task ExecuteDeferredWaitConditionsAsync(CancellationToken cancellationToken)
-    {
-      var service = _pendingService;
-      if (service == null)
-        return;
-
-      _pendingService = null;
-      await RunPostStartAsync(service, cancellationToken).ConfigureAwait(false);
-    }
-
-    /// <summary>
     /// Runs the post-start sequence for a started container: setup hooks (CopyToOnStart) first,
     /// then wait conditions, then ExecuteOnRunning commands. Running Execute hooks AFTER the wait
     /// conditions means commands fire only once the container is actually ready (issue #283).
     /// </summary>
     internal async Task RunPostStartAsync(
-        Services.Impl.ContainerService service, CancellationToken cancellationToken)
+        Services.Impl.ContainerService service, bool runHooksForReuse, CancellationToken cancellationToken)
     {
-      await RunRunningLifecycleHooksAsync(service, executeCommands: false, cancellationToken).ConfigureAwait(false);
+      cancellationToken.ThrowIfCancellationRequested();
+      if (!service.IsReused && !HasLinks)
+      {
+        var driver = _kernel.SysCtl<Drivers.IContainerDriver>(_driverId);
+        await WaitForContainerRunningAsync(driver, new Model.Drivers.DriverContext(_driverId), service.Id, cancellationToken)
+            .ConfigureAwait(false);
+      }
+
+      var runHooks = !service.IsReused || runHooksForReuse;
+      if (runHooks)
+        await RunRunningLifecycleHooksAsync(service, executeCommands: false, cancellationToken).ConfigureAwait(false);
+
       await ExecuteWaitConditionsAsync(service, cancellationToken).ConfigureAwait(false);
-      await RunRunningLifecycleHooksAsync(service, executeCommands: true, cancellationToken).ConfigureAwait(false);
+
+      if (runHooks)
+        await RunRunningLifecycleHooksAsync(service, executeCommands: true, cancellationToken).ConfigureAwait(false);
     }
 
     /// <summary>
@@ -132,6 +131,7 @@ namespace FluentDocker.Builders
     {
       foreach (var hook in _lifecycleHooks)
       {
+        cancellationToken.ThrowIfCancellationRequested();
         if (hook.TriggerState != ServiceRunningState.Running)
           continue;
 
@@ -145,7 +145,10 @@ namespace FluentDocker.Builders
             if (hook.Command != null)
             {
               foreach (var command in hook.Command)
+              {
+                cancellationToken.ThrowIfCancellationRequested();
                 await service.ExecuteAsync(command, cancellationToken).ConfigureAwait(false);
+              }
             }
             break;
         }
@@ -157,6 +160,7 @@ namespace FluentDocker.Builders
     {
       foreach (var condition in _waitConditions)
       {
+        cancellationToken.ThrowIfCancellationRequested();
         bool success;
         switch (condition.Type)
         {
@@ -350,7 +354,7 @@ namespace FluentDocker.Builders
 
     #region Container Helpers
 
-    private static async Task WaitForContainerRunningAsync(
+    internal static async Task WaitForContainerRunningAsync(
         Drivers.IContainerDriver driver, Model.Drivers.DriverContext context,
         string containerId, CancellationToken cancellationToken)
     {

@@ -1,6 +1,5 @@
 using System;
 using System.Collections.Generic;
-using System.IO;
 using System.Linq;
 using System.Net;
 using System.Net.Http;
@@ -11,7 +10,7 @@ using FluentDocker.Kernel;
 using FluentDocker.Model.Containers;
 using FluentDocker.Model.Drivers;
 using FluentDocker.Services;
-using Microsoft.Extensions.Logging;
+using FluentDocker.Services.Impl;
 
 namespace FluentDocker.Builders
 {
@@ -22,7 +21,6 @@ namespace FluentDocker.Builders
   {
     private static readonly char[] EqualsSeparator = ['='];
     private readonly FluentDockerKernel _kernel = kernel;
-    private readonly ILogger<ContainerBuilder> _logger = kernel.LoggerFactory.CreateLogger<ContainerBuilder>();
     private readonly string _driverId = driverId;
 
     /// <inheritdoc />
@@ -77,7 +75,8 @@ namespace FluentDocker.Builders
     private bool _tty;
     private string[] _entrypoint;
     private int _waitPollIntervalMs = 500;
-    private Services.Impl.ContainerService _pendingService;
+
+    internal bool HasLinks => _links.Count > 0;
 
     #region Basic Configuration
 
@@ -325,7 +324,7 @@ namespace FluentDocker.Builders
 
     #region Validation
 
-    private void Validate()
+    internal void Validate()
     {
       if (string.IsNullOrEmpty(_image))
         throw new FluentDockerException(
@@ -366,9 +365,8 @@ namespace FluentDocker.Builders
 
     #region Execute
 
-    public async Task<IServiceAsync> ExecuteAsync(CancellationToken cancellationToken)
+    internal async Task<ContainerService> CreateOrReuseAsync(CancellationToken cancellationToken)
     {
-      _pendingService = null;
       Validate();
 
       var driver = _kernel.SysCtl<Drivers.IContainerDriver>(_driverId);
@@ -383,7 +381,7 @@ namespace FluentDocker.Builders
         {
           if (_existsBehavior == ContainerExistsBehavior.Reuse)
           {
-            var reuseService = new Services.Impl.ContainerService(
+            return new ContainerService(
                 _kernel, _driverId, existing, _image, _name,
                 !_keepRunning, !_keepContainer,
                 _deleteVolumeOnDispose, _deleteNamedVolumeOnDispose,
@@ -391,26 +389,6 @@ namespace FluentDocker.Builders
             {
               IsReused = true
             };
-
-            var inspected = await reuseService.InspectAsync(cancellationToken).ConfigureAwait(false);
-            if (inspected?.State == null)
-              throw new DriverException($"Inspection returned no state for container '{existing}'",
-                  ErrorCodes.Container.InspectFailed);
-
-            if (_links.Count > 0)
-            {
-              if (!inspected.State.Running)
-                reuseService.DeferredStartLinks = [.. _links.Select(link => link.ContainerName)];
-
-              _pendingService = reuseService;
-              return reuseService;
-            }
-
-            if (!inspected.State.Running)
-              await reuseService.StartAsync(cancellationToken).ConfigureAwait(false);
-
-            await RunPostStartAsync(reuseService, cancellationToken).ConfigureAwait(false);
-            return reuseService;
           }
           else if (_existsBehavior == ContainerExistsBehavior.Destroy)
           {
@@ -472,45 +450,31 @@ namespace FluentDocker.Builders
         throw new DriverException($"Failed to create container: {response.Error}",
             response.ErrorCode, response.ErrorContext);
 
-      var service = new Services.Impl.ContainerService(
+      return new ContainerService(
           _kernel, _driverId, response.Data.Id, _image, _name,
           !_keepRunning, !_keepContainer,
           _deleteVolumeOnDispose, _deleteNamedVolumeOnDispose,
           _customResolver, _lifecycleHooks);
+    }
 
-      if (_links.Count > 0)
+    internal async Task StartAsync(ContainerService service, CancellationToken cancellationToken)
+    {
+      cancellationToken.ThrowIfCancellationRequested();
+      if (service.IsReused)
       {
+        var inspected = await service.InspectAsync(cancellationToken).ConfigureAwait(false);
+        if (inspected?.State == null)
+          throw new DriverException($"Inspection returned no state for container '{service.Id}'",
+              ErrorCodes.Container.InspectFailed);
+
+        if (inspected.State.Running)
+          return;
+      }
+
+      if (HasLinks)
         service.DeferredStartLinks = [.. _links.Select(link => link.ContainerName)];
-        _pendingService = service;
-        return service;
-      }
-
-      try
-      {
+      else
         await service.StartAsync(cancellationToken).ConfigureAwait(false);
-        await WaitForContainerRunningAsync(driver, context, response.Data.Id, cancellationToken).ConfigureAwait(false);
-        await RunPostStartAsync(service, cancellationToken).ConfigureAwait(false);
-      }
-      catch (Exception ex)
-      {
-        _logger.LogError(ex, "Container build failed");
-
-        // Container was created (and possibly started). Force-remove to prevent leaks.
-        // Use a bounded timeout so cleanup cannot hang indefinitely when the daemon is unhealthy.
-        try
-        {
-          using var cleanupCts = new CancellationTokenSource(TimeSpan.FromSeconds(120));
-          await service.RemoveAfterFailedBuildAsync(cleanupCts.Token).ConfigureAwait(false);
-        }
-        catch
-        {
-          /* best effort cleanup */
-        }
-
-        throw;
-      }
-
-      return service;
     }
 
     #endregion

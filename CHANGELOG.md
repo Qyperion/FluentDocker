@@ -7,6 +7,10 @@ and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0
 
 ## [Unreleased]
 
+### Added
+
+- `UseParallelContainers` adds bounded parallel readiness and post-start hooks for independent containers while preserving declaration order for startup and results.
+
 ### Fixed
 
 - Docker CLI container creation and execution now honor the same configuration, including tmpfs mounts, entrypoint arguments, terminal flags and network-specific aliases. Windows paths and environment values retain their literal backslashes.
