@@ -9,6 +9,24 @@ namespace FluentDocker.Tests.Integration.DockerCliDriver
   public partial class ContainerDriverTests
   {
     [Fact]
+    public async Task ResourceDiscovery_ListsContainersByNetworkNameAndFullId()
+    {
+      await EnsureImageAsync(TestImage);
+      await ContainerNetworkFilterScenario.VerifyAsync(Kernel, DriverId, TestImage);
+    }
+
+    [Fact]
+    public async Task ResourceDiscovery_ParallelGroupUsesItsDeclaredSession()
+    {
+      await EnsureImageAsync(TestImage);
+      await BuilderSessionLabelScenario.VerifyParallelDockerContainersAsync(Kernel, DriverId, TestImage);
+    }
+
+    [Fact]
+    public Task ResourceDiscovery_PerBuildSessionLabelsPreserveExistingDockerVolume() =>
+        BuilderSessionLabelScenario.VerifyDockerVolumesAsync(Kernel, DriverId);
+
+    [Fact]
     [Trait("Category", "WindowsEngineSmoke")]
     public async Task Kill_MissingContainerReturnsNotFound()
     {

@@ -8,13 +8,14 @@ using FluentDocker.Kernel;
 using FluentDocker.Model.Drivers;
 using FluentDocker.Model.Kernel;
 using FluentDocker.Services;
+using FluentDocker.Testing.Core;
 
 namespace FluentDocker.Builders
 {
   /// <summary>
   /// Network builder implementation.
   /// </summary>
-  internal sealed class NetworkBuilder(FluentDockerKernel kernel, string driverId) : INetworkBuilder, IDriverScopedBuilder
+  internal sealed class NetworkBuilder(FluentDockerKernel kernel, string driverId, string sessionId) : INetworkBuilder, IDriverScopedBuilder
   {
     private readonly FluentDockerKernel _kernel = kernel;
     private readonly string _driverId = driverId;
@@ -77,7 +78,7 @@ namespace FluentDocker.Builders
         Gateway = _gateway,
         EnableIPv6 = _enableIPv6,
         Internal = _internal,
-        Labels = _labels,
+        Labels = SessionLabel.ForCreate(sessionId, _labels),
         Options = _options
       };
 
@@ -101,7 +102,7 @@ namespace FluentDocker.Builders
   /// <summary>
   /// Volume builder implementation.
   /// </summary>
-  internal sealed class VolumeBuilder(FluentDockerKernel kernel, string driverId) : IVolumeBuilder, IDriverScopedBuilder
+  internal sealed class VolumeBuilder(FluentDockerKernel kernel, string driverId, string sessionId) : IVolumeBuilder, IDriverScopedBuilder
   {
     private readonly FluentDockerKernel _kernel = kernel;
     private readonly string _driverId = driverId;
@@ -133,9 +134,9 @@ namespace FluentDocker.Builders
       var ownershipLabel = _removeOnDispose && !string.IsNullOrEmpty(_name)
           ? $"fluentdocker.rollback.{Guid.NewGuid():N}"
           : null;
-      var labels = ownershipLabel == null
-          ? _labels
-          : new Dictionary<string, string>(_labels) { [ownershipLabel] = "true" };
+      var labels = SessionLabel.ForCreate(sessionId, _labels);
+      if (ownershipLabel != null)
+        labels[ownershipLabel] = "true";
 
       var config = new Drivers.VolumeCreateConfig
       {

@@ -11,13 +11,14 @@ using FluentDocker.Model.Containers;
 using FluentDocker.Model.Drivers;
 using FluentDocker.Services;
 using FluentDocker.Services.Impl;
+using FluentDocker.Testing.Core;
 
 namespace FluentDocker.Builders
 {
   /// <summary>
   /// Container builder implementation.
   /// </summary>
-  internal sealed partial class ContainerBuilder(FluentDockerKernel kernel, string driverId) : IContainerBuilder, IDriverScopedBuilder
+  internal sealed partial class ContainerBuilder(FluentDockerKernel kernel, string driverId, string sessionId) : IContainerBuilder, IDriverScopedBuilder
   {
     private static readonly char[] EqualsSeparator = ['='];
     private readonly FluentDockerKernel _kernel = kernel;
@@ -407,7 +408,7 @@ namespace FluentDocker.Builders
         Environment = _environment,
         PortBindings = _ports,
         Command = _command.Count > 0 ? [.. _command] : null,
-        Labels = _labels.Count > 0 ? _labels : null,
+        Labels = sessionId == null && _labels.Count == 0 ? null : SessionLabel.ForCreate(sessionId, _labels),
         Volumes = _volumes.Count > 0 ? _volumes : null,
         Networks = _networks.Count > 0 ? _networks : null,
         WorkingDirectory = _workingDir,

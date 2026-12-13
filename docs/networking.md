@@ -22,8 +22,9 @@ supported.
 ```csharp
 using FluentDocker.Kernel;
 using FluentDocker.Builders;
+using Microsoft.Extensions.Logging.Abstractions;
 
-var kernel = FluentDockerKernel.Create()
+using var kernel = FluentDockerKernel.Create(NullLoggerFactory.Instance)
     .WithDockerCli("docker", d => d.AsDefault())
     .Build();
 ```
@@ -67,6 +68,31 @@ using var containerResults = new Builder()
 
 // Container is attached to app-network
 ```
+
+### List Containers on a Network
+
+Use `ContainerListFilter.Network` with Docker CLI, Docker Engine API, or Podman CLI
+to query containers by network name or full network ID. The network filter works
+together with other filters, including labels.
+
+```csharp
+using FluentDocker.Drivers;
+using FluentDocker.Model.Drivers;
+
+var ctx = new DriverContext("docker");
+var driver = kernel.SysCtl<IContainerDriver>("docker");
+var response = await driver.ListAsync(ctx,
+    new ContainerListFilter { Network = "app-net", All = true }, cancellationToken);
+if (!response.Success)
+    throw new InvalidOperationException(response.Error);
+
+foreach (var container in response.Data)
+    Console.WriteLine(container.Name);
+```
+
+`All = true` includes stopped containers among the candidates. The engine decides
+whether a container matches the network. Use the full ID when portability matters.
+An empty or null `Network` leaves the existing filters in effect.
 
 ## Multiple Containers on Same Network
 

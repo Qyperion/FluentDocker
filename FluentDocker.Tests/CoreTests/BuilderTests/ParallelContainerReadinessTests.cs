@@ -6,6 +6,7 @@ using FluentDocker.Model.Drivers;
 using FluentDocker.Model.Networks;
 using FluentDocker.Model.Volumes;
 using FluentDocker.Services;
+using FluentDocker.Testing.Core;
 using FluentDocker.Tests.Mocks;
 using Moq;
 using Xunit;
@@ -252,11 +253,13 @@ namespace FluentDocker.Tests.CoreTests.BuilderTests
           .ReturnsAsync(CommandResponse<Unit>.Ok(Unit.Default));
 
       var builder = ScopedBuilder()
+          .WithSessionLabels("rollback-session")
           .UseNetwork(n => n.WithName("owned-net").RemoveOnDispose())
           .UseVolume(v => v.WithName("owned-vol").RemoveOnDispose())
           .UseParallelContainers(2, LoggedContainer("first"), LoggedContainer("second"));
 
       Assert.Same(error, await Assert.ThrowsAsync<InvalidOperationException>(() => builder.BuildAsync(cancellationToken: TestToken)));
+      Assert.Equal("rollback-session", createdVolume.Labels[SessionLabel.Key]);
       Assert.DoesNotContain(_calls, call => call.StartsWith("wait:", StringComparison.Ordinal));
       var removals = _calls.Where(call => call.StartsWith("remove:", StringComparison.Ordinal));
       Assert.Equal(failOnStart

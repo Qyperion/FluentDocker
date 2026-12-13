@@ -100,6 +100,9 @@ namespace FluentDocker.Drivers.Docker.Cli.Components
         if (!string.IsNullOrEmpty(filter?.Ancestor))
           args += $" --filter \"ancestor={filter.Ancestor}\"";
 
+        if (!string.IsNullOrEmpty(filter?.Network))
+          args += $" --filter {QuoteArgumentIfNeeded($"network={filter.Network}")}";
+
         var result = await ExecuteCommandAsync(args, cancellationToken).ConfigureAwait(false);
 
         if (!result.Success)

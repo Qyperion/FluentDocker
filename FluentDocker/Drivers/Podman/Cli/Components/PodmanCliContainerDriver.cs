@@ -322,6 +322,8 @@ namespace FluentDocker.Drivers.Podman.Cli.Components
         args += $" --filter id={filter.Id}";
       if (!string.IsNullOrEmpty(filter.Ancestor))
         args += $" --filter ancestor={filter.Ancestor}";
+      if (!string.IsNullOrEmpty(filter.Network))
+        args += $" --filter {QuoteArgumentIfNeeded($"network={filter.Network}")}";
       if (filter.Labels != null)
       {
         foreach (var label in filter.Labels)

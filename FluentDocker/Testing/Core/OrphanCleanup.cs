@@ -48,6 +48,16 @@ namespace FluentDocker.Testing.Core
         [ManagedKey] = "true"
       };
     }
+
+    internal static Dictionary<string, string> ForCreate(string sessionId, Dictionary<string, string> configuredLabels)
+    {
+      var labels = new Dictionary<string, string>(configuredLabels, configuredLabels.Comparer);
+      if (sessionId != null)
+        foreach (var label in CreateLabels(sessionId))
+          labels[label.Key] = label.Value;
+
+      return labels;
+    }
   }
 
   /// <summary>

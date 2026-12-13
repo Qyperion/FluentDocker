@@ -1,4 +1,5 @@
 using System.Linq;
+using System.Text.Json;
 using System.Threading.Tasks;
 using FluentDocker.Drivers;
 using FluentDocker.Drivers.Docker.Api.Components;
@@ -334,6 +335,53 @@ namespace FluentDocker.Tests.CoreTests.Driver.DockerApi
     }
 
     // ── ListAsync ───────────────────────────────────────────────────
+
+    [Theory]
+    [InlineData(null)]
+    [InlineData("")]
+    [InlineData("app-net")]
+    [InlineData("0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")]
+    [InlineData("net&name=a+b")]
+    public async Task ListAsync_EncodesNetworkAndLabelFilters(string? network)
+    {
+      var (driver, mock) = CreateDriver();
+      mock.SetupGet("/containers/json", 200, "[]");
+      var result = await driver.ListAsync(Ctx, new ContainerListFilter
+      {
+        Network = network,
+        All = true,
+        Labels = { ["role"] = "worker" }
+      }, TestContext.Current.CancellationToken);
+
+      Assert.True(result.Success, result.Error);
+      var request = Assert.Single(mock.GetRequests());
+      Assert.Equal("GET", request.Method);
+      var parts = request.Path.Split('?', 2);
+      Assert.Equal("/containers/json", parts[0]);
+      var query = parts[1].Split('&').Select(parameter => parameter.Split('=', 2))
+          .ToDictionary(parameter => parameter[0], parameter => Uri.UnescapeDataString(parameter[1]));
+      Assert.Equal("true", query["all"]);
+      using var filters = JsonDocument.Parse(query["filters"]);
+      Assert.Equal("role=worker", filters.RootElement.GetProperty("label")[0].GetString());
+      if (string.IsNullOrEmpty(network))
+        Assert.False(filters.RootElement.TryGetProperty("network", out _));
+      else
+        Assert.Equal(network, Assert.Single(filters.RootElement.GetProperty("network").EnumerateArray()).GetString());
+    }
+
+    [Fact]
+    public async Task ListAsync_PreservesHttpNetworkFilterFailure()
+    {
+      var (driver, mock) = CreateDriver();
+      mock.SetupGet("/containers/json", 400, """{"message":"engine rejected the network filter"}""");
+
+      var result = await driver.ListAsync(Ctx, new ContainerListFilter { Network = "fixture-network-error" },
+          TestContext.Current.CancellationToken);
+
+      Assert.False(result.Success);
+      Assert.Contains("engine rejected the network filter", result.Error, StringComparison.Ordinal);
+      Assert.Equal(400, result.ExitCode);
+    }
 
     [Fact]
     public async Task ListAsync_ParsesContainerArray()

@@ -370,6 +370,12 @@ namespace FluentDocker.Drivers
     /// <summary>Filter by ancestor image.</summary>
     public string Ancestor { get; set; }
 
+    /// <summary>
+    /// Filter by network name or full network ID. A null or empty value omits this filter.
+    /// Network membership is evaluated by the engine.
+    /// </summary>
+    public string Network { get; set; }
+
     /// <summary>Filter by label.</summary>
     public Dictionary<string, string> Labels { get; set; } = [];
 

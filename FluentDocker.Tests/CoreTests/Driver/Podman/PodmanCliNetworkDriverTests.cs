@@ -95,6 +95,27 @@ namespace FluentDocker.Tests.CoreTests.Driver.Podman
     }
 
     [Fact]
+    public void ParseNetworkInspect_LowercaseId_ReturnsTheFullNetworkId()
+    {
+      const string id = "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef";
+      var json = $$"""[{"id":"{{id}}","name":"app-net","driver":"bridge"}]""";
+
+      var result = InvokeParseNetworkInspect(json);
+
+      Assert.Equal(id, result.Id);
+    }
+
+    [Fact]
+    public void ParseNetworkInspect_LowercaseLabels_ReturnsSessionMetadata()
+    {
+      const string json = """[{"name":"app-net","labels":{"fluentdocker.session":"test run"}}]""";
+
+      var result = InvokeParseNetworkInspect(json);
+
+      Assert.Equal("test run", result.Labels["fluentdocker.session"]);
+    }
+
+    [Fact]
     public void ParseNetworkInspect_InvalidJson_ReturnsEmptyNetwork()
     {
       var result = InvokeParseNetworkInspect("not json");
