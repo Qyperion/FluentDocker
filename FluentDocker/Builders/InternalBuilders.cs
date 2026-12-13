@@ -7,14 +7,15 @@ using FluentDocker.Common;
 using FluentDocker.Kernel;
 using FluentDocker.Model.Drivers;
 using FluentDocker.Services;
-using FluentDocker.Testing.Core;
 
 namespace FluentDocker.Builders
 {
   /// <summary>
   /// Network builder implementation.
   /// </summary>
-  internal sealed class NetworkBuilder(FluentDockerKernel kernel, string driverId, string sessionId) : INetworkBuilder, IDriverScopedBuilder
+  internal sealed class NetworkBuilder(
+      FluentDockerKernel kernel, string driverId, Func<Dictionary<string, string>, Dictionary<string, string>> createLabels)
+      : INetworkBuilder, IDriverScopedBuilder
   {
     private readonly FluentDockerKernel _kernel = kernel;
     private readonly string _driverId = driverId;
@@ -77,7 +78,7 @@ namespace FluentDocker.Builders
         Gateway = _gateway,
         EnableIPv6 = _enableIPv6,
         Internal = _internal,
-        Labels = SessionLabel.ForCreate(sessionId, _labels),
+        Labels = createLabels(_labels),
         Options = _options
       };
 
@@ -97,7 +98,9 @@ namespace FluentDocker.Builders
   /// <summary>
   /// Volume builder implementation.
   /// </summary>
-  internal sealed class VolumeBuilder(FluentDockerKernel kernel, string driverId, string sessionId) : IVolumeBuilder, IDriverScopedBuilder
+  internal sealed class VolumeBuilder(
+      FluentDockerKernel kernel, string driverId, Func<Dictionary<string, string>, Dictionary<string, string>> createLabels)
+      : IVolumeBuilder, IDriverScopedBuilder
   {
     private readonly FluentDockerKernel _kernel = kernel;
     private readonly string _driverId = driverId;
@@ -129,7 +132,7 @@ namespace FluentDocker.Builders
         Name = _name,
         Driver = _driver,
         DriverOpts = _driverOpts,
-        Labels = SessionLabel.ForCreate(sessionId, _labels)
+        Labels = createLabels(_labels)
       };
 
       var response = await driver.CreateAsync(context, config, cancellationToken).ConfigureAwait(false);

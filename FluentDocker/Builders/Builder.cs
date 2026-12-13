@@ -22,7 +22,8 @@ namespace FluentDocker.Builders
   {
     private FluentDockerKernel _currentKernel;
     private string _currentDriverId;
-    private string _sessionId;
+    private Func<Dictionary<string, string>, Dictionary<string, string>> _createLabels =
+        static labels => new(labels, labels.Comparer);
     private readonly List<BuildOperation> _operations = [];
 
     /// <summary>
@@ -95,7 +96,7 @@ namespace FluentDocker.Builders
     public Builder WithSessionLabels(string sessionId)
     {
       ArgumentException.ThrowIfNullOrWhiteSpace(sessionId);
-      _sessionId = sessionId;
+      _createLabels = labels => Testing.Core.SessionLabel.ForCreate(sessionId, labels);
       return this;
     }
 
@@ -105,7 +106,7 @@ namespace FluentDocker.Builders
     public Builder UseContainer(Action<IContainerBuilder> configure)
     {
       ValidateScope();
-      var builder = new ContainerBuilder(_currentKernel, _currentDriverId, _sessionId);
+      var builder = new ContainerBuilder(_currentKernel, _currentDriverId, _createLabels);
       configure(builder);
       _operations.Add(new BuildOperation
       {
@@ -123,7 +124,7 @@ namespace FluentDocker.Builders
     public Builder UseNetwork(Action<INetworkBuilder> configure)
     {
       ValidateScope();
-      var builder = new NetworkBuilder(_currentKernel, _currentDriverId, _sessionId);
+      var builder = new NetworkBuilder(_currentKernel, _currentDriverId, _createLabels);
       configure(builder);
       _operations.Add(new BuildOperation
       {
@@ -140,7 +141,7 @@ namespace FluentDocker.Builders
     public Builder UseVolume(Action<IVolumeBuilder> configure)
     {
       ValidateScope();
-      var builder = new VolumeBuilder(_currentKernel, _currentDriverId, _sessionId);
+      var builder = new VolumeBuilder(_currentKernel, _currentDriverId, _createLabels);
       configure(builder);
       _operations.Add(new BuildOperation
       {

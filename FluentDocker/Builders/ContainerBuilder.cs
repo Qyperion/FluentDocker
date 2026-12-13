@@ -11,7 +11,6 @@ using FluentDocker.Kernel;
 using FluentDocker.Model.Containers;
 using FluentDocker.Model.Drivers;
 using FluentDocker.Services;
-using FluentDocker.Testing.Core;
 using Microsoft.Extensions.Logging;
 
 namespace FluentDocker.Builders
@@ -19,7 +18,9 @@ namespace FluentDocker.Builders
   /// <summary>
   /// Container builder implementation.
   /// </summary>
-  internal sealed partial class ContainerBuilder(FluentDockerKernel kernel, string driverId, string sessionId) : IContainerBuilder, IDriverScopedBuilder
+  internal sealed partial class ContainerBuilder(
+      FluentDockerKernel kernel, string driverId, Func<Dictionary<string, string>, Dictionary<string, string>> createLabels)
+      : IContainerBuilder, IDriverScopedBuilder
   {
     private static readonly char[] EqualsSeparator = ['='];
     private readonly FluentDockerKernel _kernel = kernel;
@@ -423,6 +424,7 @@ namespace FluentDocker.Builders
       if (_forcePullImage && imageDriver != null)
         await imageDriver.PullAsync(context, _image, "latest", null, cancellationToken).ConfigureAwait(false);
 
+      var labels = createLabels(_labels);
       var config = new Drivers.ContainerCreateConfig
       {
         Image = _image,
@@ -430,7 +432,7 @@ namespace FluentDocker.Builders
         Environment = _environment,
         PortBindings = _ports,
         Command = _command.Count > 0 ? [.. _command] : null,
-        Labels = sessionId == null && _labels.Count == 0 ? null : SessionLabel.ForCreate(sessionId, _labels),
+        Labels = labels.Count > 0 ? labels : null,
         Volumes = _volumes.Count > 0 ? _volumes : null,
         Networks = _networks.Count > 0 ? _networks : null,
         WorkingDirectory = _workingDir,
